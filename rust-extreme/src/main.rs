@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const OUT_BUF_CAP: usize = 512 * 1024;
+const SEP_BYTES: u32 = u32::from_le_bytes(*b"] - ");
 
 struct BufOut<W: Write> {
     inner: W,
@@ -61,14 +62,90 @@ impl<W: Write> BufOut<W> {
     }
 }
 
-struct Config<'a> {
-    file_path: &'a str,
-    level: &'a [u8],
-    level_str: &'a str,
-    out_path: &'a str,
+#[derive(Clone, Copy)]
+struct PackedTs19 {
+    hi: u64,
+    mid: u64,
+    lo: u32,
+}
+
+impl PackedTs19 {
+    #[inline(always)]
+    fn load(b: &[u8]) -> Self {
+        Self {
+            hi: u64::from_be_bytes(b[0..8].try_into().unwrap()),
+            mid: u64::from_be_bytes(b[8..16].try_into().unwrap()),
+            lo: u32::from_be_bytes(b[15..19].try_into().unwrap()),
+        }
+    }
+
+    #[inline(always)]
+    fn cmp_ord(&self, o: &Self) -> std::cmp::Ordering {
+        self.hi
+            .cmp(&o.hi)
+            .then_with(|| self.mid.cmp(&o.mid))
+            .then_with(|| self.lo.cmp(&o.lo))
+    }
+}
+
+struct FastFilter<'a> {
+    has_from: bool,
+    has_to: bool,
+    has_level: bool,
+    fast_ts: bool,
     from_time: &'a [u8],
     to_time: &'a [u8],
-    threads: usize,
+    from_p: PackedTs19,
+    to_p: PackedTs19,
+    level: &'a [u8],
+    lvl_u32: u32,
+    lvl_5th: u8,
+    finder: Option<memmem::Finder<'a>>,
+}
+
+impl<'a> FastFilter<'a> {
+    fn new(from_time: &'a [u8], to_time: &'a [u8], level: &'a [u8]) -> Self {
+        let has_from = !from_time.is_empty();
+        let has_to = !to_time.is_empty();
+        let has_level = !level.is_empty();
+        let fast_ts = (!has_from || from_time.len() == 19) && (!has_to || to_time.len() == 19);
+        let zero = PackedTs19 { hi: 0, mid: 0, lo: 0 };
+        let from_p = if has_from && fast_ts {
+            PackedTs19::load(from_time)
+        } else {
+            zero
+        };
+        let to_p = if has_to && fast_ts {
+            PackedTs19::load(to_time)
+        } else {
+            zero
+        };
+        let lvl_u32 = if level.len() >= 4 {
+            u32::from_le_bytes(level[0..4].try_into().unwrap())
+        } else {
+            0
+        };
+        let lvl_5th = if level.len() == 5 { level[4] } else { 0 };
+        let finder = if has_level {
+            Some(memmem::Finder::new(level))
+        } else {
+            None
+        };
+        Self {
+            has_from,
+            has_to,
+            has_level,
+            fast_ts,
+            from_time,
+            to_time,
+            from_p,
+            to_p,
+            level,
+            lvl_u32,
+            lvl_5th,
+            finder,
+        }
+    }
 }
 
 fn print_usage() {
@@ -86,113 +163,131 @@ fn print_usage() {
     );
 }
 
-#[inline(always)]
-fn line_matches(
+#[cold]
+#[inline(never)]
+fn line_matches_slow<const HAS_TIME: bool, const HAS_LEVEL: bool>(
     line: &[u8],
-    cfg: &Config<'_>,
-    has_from: bool,
-    has_to: bool,
-    has_level: bool,
-    fast_ts: bool,
-    finder: Option<&memmem::Finder<'_>>,
+    f: &FastFilter<'_>,
 ) -> bool {
-    if has_from || has_to {
-        if line.len() >= 21 && line[0] == b'[' && line[20] == b']' {
-            let ts = &line[1..20];
-            if fast_ts {
-                let ts19: &[u8; 19] = ts.try_into().unwrap();
-                if has_from && ts19 <= <&[u8; 19]>::try_from(cfg.from_time).unwrap() {
-                    return false;
-                }
-                if has_to && ts19 >= <&[u8; 19]>::try_from(cfg.to_time).unwrap() {
-                    return false;
-                }
-            } else {
-                if has_from && ts <= cfg.from_time {
-                    return false;
-                }
-                if has_to && ts >= cfg.to_time {
-                    return false;
-                }
-            }
+    if HAS_TIME {
+        let start = memchr(b'[', line).map_or(0, |i| i + 1);
+        let end_idx = memchr(b']', line).unwrap_or(line.len());
+        let ts = if end_idx >= start {
+            &line[start..end_idx]
         } else {
-            let start = memchr(b'[', line).map_or(0, |i| i + 1);
-            let end_idx = memchr(b']', line).unwrap_or(line.len());
-            let ts = if end_idx >= start {
-                &line[start..end_idx]
-            } else {
-                &line[start..]
-            };
-            if has_from && ts <= cfg.from_time {
-                return false;
-            }
-            if has_to && ts >= cfg.to_time {
-                return false;
-            }
+            &line[start..]
+        };
+        if f.has_from && ts <= f.from_time {
+            return false;
+        }
+        if f.has_to && ts >= f.to_time {
+            return false;
         }
     }
-
-    if !has_level {
+    if !HAS_LEVEL {
         return true;
     }
-
-    let lvl = cfg.level;
-    let lvl_len = lvl.len();
-    if line.len() >= 24 + lvl_len
-        && line[20] == b']'
-        && line[21] == b' '
-        && line[22] == b'-'
-        && line[23] == b' '
-    {
-        if &line[24..24 + lvl_len] == lvl {
-            return true;
-        }
-        if let Some(f) = finder {
-            return f.find(&line[24 + lvl_len..]).is_some();
-        }
-    }
-
-    match finder {
-        Some(f) => f.find(line).is_some(),
+    match &f.finder {
+        Some(finder) => finder.find(line).is_some(),
         None => true,
     }
 }
 
-fn scan_chunk_to_vec(chunk: &[u8], cfg: &Config<'_>) -> (u64, u64, Vec<u8>) {
-    let has_from = !cfg.from_time.is_empty();
-    let has_to = !cfg.to_time.is_empty();
-    let has_level = !cfg.level.is_empty();
-    let fast_ts = (!has_from || cfg.from_time.len() == 19) && (!has_to || cfg.to_time.len() == 19);
-    let finder = if has_level {
-        Some(memmem::Finder::new(cfg.level))
-    } else {
-        None
-    };
+#[inline(always)]
+fn line_matches_spec<const HAS_TIME: bool, const HAS_LEVEL: bool>(
+    line: &[u8],
+    f: &FastFilter<'_>,
+) -> bool {
+    if !HAS_TIME && !HAS_LEVEL {
+        return true;
+    }
+    if line.len() >= 21 && line[0] == b'[' && line[20] == b']' {
+        if HAS_TIME {
+            if f.fast_ts {
+                let ts = PackedTs19::load(&line[1..20]);
+                if f.has_from && ts.cmp_ord(&f.from_p) != std::cmp::Ordering::Greater {
+                    return false;
+                }
+                if f.has_to && ts.cmp_ord(&f.to_p) != std::cmp::Ordering::Less {
+                    return false;
+                }
+            } else {
+                let ts = &line[1..20];
+                if f.has_from && ts <= f.from_time {
+                    return false;
+                }
+                if f.has_to && ts >= f.to_time {
+                    return false;
+                }
+            }
+        }
+        if HAS_LEVEL {
+            let lvl_len = f.level.len();
+            if line.len() >= 24 + lvl_len {
+                let sep = u32::from_le_bytes(line[20..24].try_into().unwrap());
+                if sep == SEP_BYTES {
+                    let tok = u32::from_le_bytes(line[24..28].try_into().unwrap());
+                    if tok == f.lvl_u32 && (lvl_len == 4 || line[28] == f.lvl_5th) {
+                        return true;
+                    }
+                    if let Some(ref finder) = f.finder {
+                        return finder.find(&line[24 + lvl_len..]).is_some();
+                    }
+                }
+            }
+            if let Some(ref finder) = f.finder {
+                return finder.find(line).is_some();
+            }
+        }
+        return true;
+    }
+    line_matches_slow::<HAS_TIME, HAS_LEVEL>(line, f)
+}
 
+fn scan_spec<const HAS_TIME: bool, const HAS_LEVEL: bool, F: FnMut(&[u8])>(
+    chunk: &[u8],
+    f: &FastFilter<'_>,
+    mut emit: F,
+) -> (u64, u64) {
     let mut total = 0u64;
     let mut matched = 0u64;
-    let mut out = Vec::with_capacity(64 * 1024);
-
     let mut start = 0usize;
     for nl in memchr_iter(b'\n', chunk) {
         let line = &chunk[start..nl];
         total += 1;
-        if line_matches(line, cfg, has_from, has_to, has_level, fast_ts, finder.as_ref()) {
+        if line_matches_spec::<HAS_TIME, HAS_LEVEL>(line, f) {
             matched += 1;
-            out.extend_from_slice(line);
-            out.push(b'\n');
+            emit(line);
         }
         start = nl + 1;
     }
     if start < chunk.len() {
         let line = &chunk[start..];
         total += 1;
-        if line_matches(line, cfg, has_from, has_to, has_level, fast_ts, finder.as_ref()) {
+        if line_matches_spec::<HAS_TIME, HAS_LEVEL>(line, f) {
             matched += 1;
-            out.extend_from_slice(line);
-            out.push(b'\n');
+            emit(line);
         }
     }
+    (total, matched)
+}
+
+fn scan_dispatch<F: FnMut(&[u8])>(chunk: &[u8], f: &FastFilter<'_>, emit: F) -> (u64, u64) {
+    let has_time = f.has_from || f.has_to;
+    match (has_time, f.has_level) {
+        (true, true) => scan_spec::<true, true, F>(chunk, f, emit),
+        (true, false) => scan_spec::<true, false, F>(chunk, f, emit),
+        (false, true) => scan_spec::<false, true, F>(chunk, f, emit),
+        (false, false) => scan_spec::<false, false, F>(chunk, f, emit),
+    }
+}
+
+fn scan_chunk_to_vec(chunk: &[u8], f: &FastFilter<'_>) -> (u64, u64, Vec<u8>) {
+    let mut out = Vec::with_capacity(64 * 1024);
+    let (total, matched) = scan_dispatch(chunk, f, |line| {
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    });
     (total, matched, out)
 }
 
@@ -299,27 +394,17 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let cfg = Config {
-        file_path,
-        level: level_str.as_bytes(),
-        level_str,
-        out_path,
-        from_time: from_time.as_bytes(),
-        to_time: to_time.as_bytes(),
-        threads,
-    };
-
     let stdout = io::stdout();
     let mut stdout_buf = BufOut::new(stdout.lock());
 
     let mut hdr = String::with_capacity(160);
     hdr.push_str("File: ");
-    hdr.push_str(cfg.file_path);
+    hdr.push_str(file_path);
     hdr.push_str("\nLevel: ");
-    hdr.push_str(cfg.level_str);
+    hdr.push_str(level_str);
     hdr.push('\n');
 
-    let meta = match Path::new(cfg.file_path).metadata() {
+    let meta = match Path::new(file_path).metadata() {
         Ok(m) => m,
         Err(_) => {
             stdout_buf.write_bytes(hdr.as_bytes());
@@ -336,34 +421,33 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let in_file = match File::open(cfg.file_path) {
+    let in_file = match File::open(file_path) {
         Ok(f) => f,
         Err(_) => {
             stdout_buf.write_bytes(hdr.as_bytes());
             stdout_buf.flush();
-            eprintln!("Could not open the log file: {}", cfg.file_path);
+            eprintln!("Could not open the log file: {file_path}");
             return ExitCode::from(1);
         }
     };
     hdr.push_str("File opened successfully!\n");
 
     let mut out_buf: Option<BufOut<File>> = None;
-    if !cfg.out_path.is_empty() {
+    if !out_path.is_empty() {
         match OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .open(cfg.out_path)
+            .open(out_path)
         {
             Ok(f) => {
                 out_buf = Some(BufOut::new(f));
-                // Preserve exact quirk of original src/loganalyze.cpp
                 hdr.push_str("File opened successfully!\n");
             }
             Err(_) => {
                 stdout_buf.write_bytes(hdr.as_bytes());
                 stdout_buf.flush();
-                eprintln!("Could not open the out file: {}", cfg.out_path);
+                eprintln!("Could not open the out file: {out_path}");
                 return ExitCode::from(1);
             }
         }
@@ -374,6 +458,7 @@ fn main() -> ExitCode {
     let file_size = meta.len() as usize;
     let mut total_lines = 0u64;
     let mut matched_lines = 0u64;
+    let filter = FastFilter::new(from_time.as_bytes(), to_time.as_bytes(), level_str.as_bytes());
 
     if file_size > 0 {
         let mmap = match unsafe { MmapOptions::new().map(&in_file) } {
@@ -385,45 +470,18 @@ fn main() -> ExitCode {
             }
         };
         let _ = mmap.advise(Advice::Sequential);
-        let data: &[u8] = &mmap;
+        let data: &[u8] = unsafe { std::slice::from_raw_parts(mmap.as_ptr(), mmap.len()) };
 
-        let n_threads = cfg.threads.min((file_size / (1024 * 1024)).max(1));
+        let n_threads = threads.min((file_size / (1024 * 1024)).max(1));
         if n_threads <= 1 {
-            let has_from = !cfg.from_time.is_empty();
-            let has_to = !cfg.to_time.is_empty();
-            let has_level = !cfg.level.is_empty();
-            let fast_ts =
-                (!has_from || cfg.from_time.len() == 19) && (!has_to || cfg.to_time.len() == 19);
-            let finder = if has_level {
-                Some(memmem::Finder::new(cfg.level))
-            } else {
-                None
-            };
-
-            let mut start = 0usize;
-            for nl in memchr_iter(b'\n', data) {
-                let line = &data[start..nl];
-                total_lines += 1;
-                if line_matches(line, &cfg, has_from, has_to, has_level, fast_ts, finder.as_ref()) {
-                    matched_lines += 1;
-                    stdout_buf.write_line(line);
-                    if let Some(ref mut ob) = out_buf {
-                        ob.write_line(line);
-                    }
+            let (t, m) = scan_dispatch(data, &filter, |line| {
+                stdout_buf.write_line(line);
+                if let Some(ref mut ob) = out_buf {
+                    ob.write_line(line);
                 }
-                start = nl + 1;
-            }
-            if start < data.len() {
-                let line = &data[start..];
-                total_lines += 1;
-                if line_matches(line, &cfg, has_from, has_to, has_level, fast_ts, finder.as_ref()) {
-                    matched_lines += 1;
-                    stdout_buf.write_line(line);
-                    if let Some(ref mut ob) = out_buf {
-                        ob.write_line(line);
-                    }
-                }
-            }
+            });
+            total_lines = t;
+            matched_lines = m;
         } else {
             let mut bounds = vec![0usize; n_threads + 1];
             bounds[n_threads] = file_size;
@@ -440,11 +498,11 @@ fn main() -> ExitCode {
                 let mut handles = Vec::with_capacity(n_threads - 1);
                 for t in 1..n_threads {
                     let chunk = &data[bounds[t]..bounds[t + 1]];
-                    let cfg_ref = &cfg;
-                    handles.push(s.spawn(move || scan_chunk_to_vec(chunk, cfg_ref)));
+                    let f_ref = &filter;
+                    handles.push(s.spawn(move || scan_chunk_to_vec(chunk, f_ref)));
                 }
                 let mut out = Vec::with_capacity(n_threads);
-                out.push(scan_chunk_to_vec(&data[bounds[0]..bounds[1]], &cfg));
+                out.push(scan_chunk_to_vec(&data[bounds[0]..bounds[1]], &filter));
                 for h in handles {
                     out.push(h.join().unwrap());
                 }
@@ -462,6 +520,8 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // Skip munmap() on process exit to avoid VMA teardown latency
+        std::mem::forget(mmap);
     }
 
     let footer = format!("Total lines: {total_lines}\nMatched lines: {matched_lines}\n");

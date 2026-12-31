@@ -3,12 +3,13 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_DIR="${DATA_DIR:-/tmp/log_bench}"
-LOG_FILE="$DATA_DIR/logs_small.log"
+LOG_STRUCT="$DATA_DIR/logs_small.log"
+LOG_UNSTRUCT="$DATA_DIR/logs_unstructured_small.log"
 REF="$REPO_ROOT/original-cpp/orig-O0"
 
-if [[ ! -f "$LOG_FILE" ]]; then
-  echo "Generating parity dataset..."
-  python3 "$REPO_ROOT/bench/gen_logs.py" "$DATA_DIR" small
+if [[ ! -f "$LOG_STRUCT" || ! -f "$LOG_UNSTRUCT" ]]; then
+  echo "Generating parity datasets..."
+  python3 "$REPO_ROOT/bench/gen_logs.py" "$DATA_DIR" small unstructured_small
 fi
 
 if [[ ! -x "$REF" ]]; then
@@ -19,7 +20,6 @@ fi
 TMP_DIR="$(mktemp -d "$DATA_DIR/parity.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Candidates passed as "label:cmd_string" or default full set
 CANDIDATES=()
 if [[ $# -gt 0 ]]; then
   CANDIDATES=("$@")
@@ -33,12 +33,12 @@ else
     "rust-1T:$REPO_ROOT/rust-extreme/target/release/loganalyze-rust --threads 1"
     "rust-12T:$REPO_ROOT/rust-extreme/target/release/loganalyze-rust --threads 12"
   )
-  if [[ -x "$REPO_ROOT/blood-extreme/blood-extreme-bin" ]]; then
-    CANDIDATES+=("blood-1T:$REPO_ROOT/blood-extreme/blood-extreme-bin --threads 1" "blood-12T:$REPO_ROOT/blood-extreme/blood-extreme-bin --threads 12")
-  fi
+  [[ -x "$REPO_ROOT/blood-extreme/blood-extreme-bin" ]] && CANDIDATES+=(
+    "blood-1T:$REPO_ROOT/blood-extreme/blood-extreme-bin --threads 1"
+    "blood-12T:env BLOOD_THREADS=12 $REPO_ROOT/blood-extreme/blood-extreme-bin --threads 12"
+  )
 fi
 
-# Test cases: "name|args|has_out"
 CASES=(
   "all||0"
   "error|--level ERROR|0"
@@ -47,7 +47,6 @@ CASES=(
   "error_window_out|--level ERROR --from 2026-02-07_06:00:00 --to 2026-02-07_12:00:00|1"
 )
 
-# Also test edge file without trailing newline and empty file
 printf "[2026-02-07 08:00:00] - ERROR - last line no newline" > "$TMP_DIR/no_nl.log"
 : > "$TMP_DIR/empty.log"
 
@@ -62,7 +61,6 @@ run_case() {
   read -r -a cmd <<< "$bin_cmd"
   cmd+=("--path" "$file")
   if [[ -n "$case_args" ]]; then
-    # Replace underscore sentinel inside timestamps with space
     local -a extra=()
     read -r -a extra <<< "$case_args"
     for tok in "${extra[@]}"; do
@@ -80,46 +78,48 @@ for entry in "${CANDIDATES[@]}"; do
   label="${entry%%:*}"
   cmd_str="${entry#*:}"
   echo "=== Verifying $label ==="
-  for c in "${CASES[@]}"; do
-    IFS='|' read -r cname cargs has_out <<< "$c"
-    ref_out=""; cand_out=""
-    if [[ "$has_out" == "1" ]]; then
-      ref_out="$TMP_DIR/ref_${cname}.out"
-      cand_out="$TMP_DIR/cand_${label}_${cname}.out"
-    fi
-    run_case "$REF" "$LOG_FILE" "$cargs" "$ref_out" "$TMP_DIR/ref_${cname}.stdout"
-    run_case "$cmd_str" "$LOG_FILE" "$cargs" "$cand_out" "$TMP_DIR/cand_${label}_${cname}.stdout"
+  for ds_tag in "struct:$LOG_STRUCT" "unstruct:$LOG_UNSTRUCT"; do
+    dname="${ds_tag%%:*}"
+    dpath="${ds_tag#*:}"
+    for c in "${CASES[@]}"; do
+      IFS='|' read -r cname cargs has_out <<< "$c"
+      ref_out=""; cand_out=""
+      if [[ "$has_out" == "1" ]]; then
+        ref_out="$TMP_DIR/ref_${dname}_${cname}.out"
+        cand_out="$TMP_DIR/cand_${label}_${dname}_${cname}.out"
+      fi
+      run_case "$REF" "$dpath" "$cargs" "$ref_out" "$TMP_DIR/ref_${dname}_${cname}.stdout"
+      run_case "$cmd_str" "$dpath" "$cargs" "$cand_out" "$TMP_DIR/cand_${label}_${dname}_${cname}.stdout"
 
-    ref_sha="$(sha256sum "$TMP_DIR/ref_${cname}.stdout" | awk '{print $1}')"
-    cand_sha="$(sha256sum "$TMP_DIR/cand_${label}_${cname}.stdout" | awk '{print $1}')"
-    if [[ "$ref_sha" != "$cand_sha" ]]; then
-      echo "  [FAIL] $label / $cname (stdout mismatch)"
-      diff -u "$TMP_DIR/ref_${cname}.stdout" "$TMP_DIR/cand_${label}_${cname}.stdout" | head -n 20 || true
-      fail=1
-    else
-      echo "  [PASS] $label / $cname (stdout ${ref_sha:0:12})"
-    fi
-
-    if [[ "$has_out" == "1" ]]; then
-      ref_osha="$(sha256sum "$ref_out" | awk '{print $1}')"
-      cand_osha="$(sha256sum "$cand_out" | awk '{print $1}')"
-      if [[ "$ref_osha" != "$cand_osha" ]]; then
-        echo "  [FAIL] $label / $cname (--out mismatch)"
-        diff -u "$ref_out" "$cand_out" | head -n 20 || true
+      ref_sha="$(sha256sum "$TMP_DIR/ref_${dname}_${cname}.stdout" | awk '{print $1}')"
+      cand_sha="$(sha256sum "$TMP_DIR/cand_${label}_${dname}_${cname}.stdout" | awk '{print $1}')"
+      if [[ "$ref_sha" != "$cand_sha" ]]; then
+        echo "  [FAIL] $label / $dname:$cname (stdout mismatch)"
+        diff -u "$TMP_DIR/ref_${dname}_${cname}.stdout" "$TMP_DIR/cand_${label}_${dname}_${cname}.stdout" | head -n 20 || true
         fail=1
       else
-        echo "  [PASS] $label / $cname (--out  ${ref_osha:0:12})"
+        echo "  [PASS] $label / $dname:$cname (${ref_sha:0:12})"
       fi
-    fi
+
+      if [[ "$has_out" == "1" ]]; then
+        ref_osha="$(sha256sum "$ref_out" | awk '{print $1}')"
+        cand_osha="$(sha256sum "$cand_out" | awk '{print $1}')"
+        if [[ "$ref_osha" != "$cand_osha" ]]; then
+          echo "  [FAIL] $label / $dname:$cname (--out mismatch)"
+          diff -u "$ref_out" "$cand_out" | head -n 20 || true
+          fail=1
+        else
+          echo "  [PASS] $label / $dname:$cname (--out ${ref_osha:0:12})"
+        fi
+      fi
+    done
   done
 
-  # Edge cases: no trailing newline + empty file
   for ef in no_nl.log empty.log; do
     run_case "$REF" "$TMP_DIR/$ef" "" "" "$TMP_DIR/ref_${ef}.stdout"
     run_case "$cmd_str" "$TMP_DIR/$ef" "" "" "$TMP_DIR/cand_${label}_${ef}.stdout"
     if ! cmp -s "$TMP_DIR/ref_${ef}.stdout" "$TMP_DIR/cand_${label}_${ef}.stdout"; then
       echo "  [FAIL] $label / $ef mismatch"
-      diff -u "$TMP_DIR/ref_${ef}.stdout" "$TMP_DIR/cand_${label}_${ef}.stdout" || true
       fail=1
     else
       echo "  [PASS] $label / $ef"

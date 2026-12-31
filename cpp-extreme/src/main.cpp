@@ -31,7 +31,6 @@ inline void write_all(int fd, const char* data, size_t len) {
     }
 }
 
-// Raw uninitialized append buffer (avoids std::vector::resize zero-fill overhead)
 struct RawBuf {
     char* data = nullptr;
     size_t size = 0;
@@ -44,19 +43,13 @@ struct RawBuf {
     RawBuf(const RawBuf&) = delete;
     RawBuf& operator=(const RawBuf&) = delete;
     RawBuf(RawBuf&& o) noexcept : data(o.data), size(o.size), cap(o.cap) {
-        o.data = nullptr;
-        o.size = 0;
-        o.cap = 0;
+        o.data = nullptr; o.size = 0; o.cap = 0;
     }
     RawBuf& operator=(RawBuf&& o) noexcept {
         if (this != &o) {
             std::free(data);
-            data = o.data;
-            size = o.size;
-            cap = o.cap;
-            o.data = nullptr;
-            o.size = 0;
-            o.cap = 0;
+            data = o.data; size = o.size; cap = o.cap;
+            o.data = nullptr; o.size = 0; o.cap = 0;
         }
         return *this;
     }
@@ -72,12 +65,6 @@ struct RawBuf {
     }
 
     inline void clear() { size = 0; }
-
-    inline void append(const char* src, size_t len) {
-        if (__builtin_expect(size + len > cap, 0)) reserve(size + len);
-        std::memcpy(data + size, src, len);
-        size += len;
-    }
 
     inline void append_line(const char* src, size_t len) {
         const size_t need = len + 1;
@@ -95,7 +82,6 @@ struct BufWriter {
     explicit BufWriter(int target_fd, size_t cap = OUT_BUF_CAP) : fd(target_fd) {
         if (fd >= 0) buf.reserve(cap);
     }
-
     ~BufWriter() { flush(); }
 
     inline void flush() {
@@ -158,24 +144,26 @@ void printUsage() {
               << "  --help     Show this help message \n";
 }
 
-// Fast AVX2 byte scanner (handles both newline and level prefilter)
-inline const char* find_byte_avx2(const char* p, const char* end, char byte) {
-    const __m256i needle = _mm256_set1_epi8(byte);
+inline int cmp_sv(std::string_view a, std::string_view b) {
+    const size_t minLen = std::min(a.size(), b.size());
+    const int c = std::memcmp(a.data(), b.data(), minLen);
+    if (c != 0) return c;
+    return (a.size() > b.size()) - (a.size() < b.size());
+}
+
+inline const char* find_nl_avx2(const char* p, const char* end) {
+    const __m256i nl = _mm256_set1_epi8('\n');
     while (p + 32 <= end) {
-        const __m256i c = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)), needle);
+        const __m256i c = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)), nl);
         const uint32_t m = static_cast<uint32_t>(_mm256_movemask_epi8(c));
         if (m) return p + __builtin_ctz(m);
         p += 32;
     }
-    const char* hit = static_cast<const char*>(std::memchr(p, byte, static_cast<size_t>(end - p)));
+    const char* hit = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
     return hit ? hit : end;
 }
 
-inline const char* find_nl_avx2_128(const char* p, const char* end) {
-    return find_byte_avx2(p, end, '\n');
-}
-
-// Fast SIMD pair-prefilter substring search (mirrors Rust memchr::memmem packedpair idea)
+// Inline AVX2 packedpair substring search with zero PLT memmem calls on tail
 inline bool contains_simd_pair(const char* hay, size_t len, const char* needle, size_t nlen) {
     if (nlen == 0) return true;
     if (len < nlen) return false;
@@ -195,21 +183,21 @@ inline bool contains_simd_pair(const char* hay, size_t len, const char* needle, 
         }
         i += 32;
     }
-    return ::memmem(hay + i, len - i, needle, nlen) != nullptr;
+    const char n0 = needle[0];
+    const char nlast = needle[nlen - 1];
+    for (; i < limit; i++) {
+        if (hay[i] == n0 && hay[i + nlen - 1] == nlast &&
+            std::memcmp(hay + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
-inline int cmp_sv(std::string_view a, std::string_view b) {
-    const size_t minLen = std::min(a.size(), b.size());
-    const int c = std::memcmp(a.data(), b.data(), minLen);
-    if (c != 0) return c;
-    return (a.size() > b.size()) - (a.size() < b.size());
-}
-
-// Fast fixed-offset 19-byte ISO-8601 comparison using 2x bswap64 + bswap32
 struct PackedTs19 {
-    uint64_t hi; // bytes 0..7
-    uint64_t mid; // bytes 8..15
-    uint32_t lo; // bytes 15..18 (1 byte overlap, exact order)
+    uint64_t hi;
+    uint64_t mid;
+    uint32_t lo;
 
     static inline PackedTs19 load(const char* p) {
         uint64_t h, m;
@@ -240,7 +228,7 @@ struct FastFilter {
     const char* lvlPtr = nullptr;
     size_t lvlLen = 0;
     uint32_t lvlU32 = 0;
-    bool isLvl4 = false;
+    char lvl5th = 0;
 };
 
 inline FastFilter make_filter(const Config& cfg) {
@@ -256,16 +244,15 @@ inline FastFilter make_filter(const Config& cfg) {
     if (f.hasTo && f.fastTs) f.toP = PackedTs19::load(cfg.toTime.data());
     f.lvlPtr = cfg.level.data();
     f.lvlLen = cfg.level.size();
-    if (f.lvlLen == 4) {
-        f.isLvl4 = true;
-        std::memcpy(&f.lvlU32, f.lvlPtr, 4);
-    }
+    if (f.lvlLen >= 4) std::memcpy(&f.lvlU32, f.lvlPtr, 4);
+    if (f.lvlLen == 5) f.lvl5th = f.lvlPtr[4];
     return f;
 }
 
+template <bool HasTime, bool HasLevel>
 __attribute__((noinline))
 bool line_matches_slow(const char* line, size_t len, const FastFilter& f) {
-    if (f.hasFrom || f.hasTo) {
+    if constexpr (HasTime) {
         const char* ob = static_cast<const char*>(std::memchr(line, '[', len));
         const char* cb = static_cast<const char*>(std::memchr(line, ']', len));
         size_t start = ob ? static_cast<size_t>(ob - line) + 1 : 0;
@@ -276,14 +263,17 @@ bool line_matches_slow(const char* line, size_t len, const FastFilter& f) {
         if (f.hasFrom && cmp_sv(ts, f.fromTime) <= 0) return false;
         if (f.hasTo && cmp_sv(ts, f.toTime) >= 0) return false;
     }
-    if (!f.hasLevel) return true;
-    return ::memmem(line, len, f.lvlPtr, f.lvlLen) != nullptr;
+    if constexpr (!HasLevel) return true;
+    return contains_simd_pair(line, len, f.lvlPtr, f.lvlLen);
 }
 
-inline bool line_matches(const char* line, size_t len, const FastFilter& f) {
+template <bool HasTime, bool HasLevel>
+inline bool line_matches_spec(const char* line, size_t len, const FastFilter& f) {
+    if constexpr (!HasTime && !HasLevel) {
+        return true;
+    }
     if (__builtin_expect(len >= 21 && line[0] == '[' && line[20] == ']', 1)) {
-        // Check timestamp FIRST (rejects out-of-window lines in nanoseconds without touching payload!)
-        if (f.hasFrom || f.hasTo) {
+        if constexpr (HasTime) {
             if (__builtin_expect(f.fastTs, 1)) {
                 const PackedTs19 ts = PackedTs19::load(line + 1);
                 if (f.hasFrom && ts.cmp(f.fromP) <= 0) return false;
@@ -294,24 +284,95 @@ inline bool line_matches(const char* line, size_t len, const FastFilter& f) {
                 if (f.hasTo && cmp_sv(ts, f.toTime) >= 0) return false;
             }
         }
-        if (!f.hasLevel) return true;
-        if (__builtin_expect(len >= 24 + f.lvlLen, 1)) {
-            uint32_t sep;
-            std::memcpy(&sep, line + 20, 4);
-            if (__builtin_expect(sep == 0x202D205Du, 1)) {
-                if (f.isLvl4) {
+        if constexpr (HasLevel) {
+            if (__builtin_expect(len >= 24 + f.lvlLen, 1)) {
+                uint32_t sep;
+                std::memcpy(&sep, line + 20, 4);
+                if (__builtin_expect(sep == 0x202D205Du, 1)) {
                     uint32_t tok;
                     std::memcpy(&tok, line + 24, 4);
-                    if (tok == f.lvlU32) return true;
-                    return contains_simd_pair(line + 28, len - 28, f.lvlPtr, f.lvlLen);
+                    if (tok == f.lvlU32 && (f.lvlLen == 4 || line[28] == f.lvl5th)) {
+                        return true;
+                    }
+                    return contains_simd_pair(line + 24 + f.lvlLen, len - (24 + f.lvlLen), f.lvlPtr, f.lvlLen);
                 }
-                if (std::memcmp(line + 24, f.lvlPtr, f.lvlLen) == 0) return true;
-                return contains_simd_pair(line + 24 + f.lvlLen, len - (24 + f.lvlLen), f.lvlPtr, f.lvlLen);
             }
+            return contains_simd_pair(line, len, f.lvlPtr, f.lvlLen);
         }
-        return contains_simd_pair(line, len, f.lvlPtr, f.lvlLen);
+        return true;
     }
-    return line_matches_slow(line, len, f);
+    return line_matches_slow<HasTime, HasLevel>(line, len, f);
+}
+
+// Persistent 64-byte (2x AVX2 YMM) newline scanner: every byte loaded ONCE!
+template <bool HasTime, bool HasLevel, typename EmitFn>
+inline void scan_64(const char* begin, const char* end, const FastFilter& f,
+                    uint64_t& totalOut, uint64_t& matchedOut, EmitFn&& emit) {
+    const __m256i nl = _mm256_set1_epi8('\n');
+    const char* cur = begin;
+    const char* lineStart = begin;
+    uint64_t t = 0;
+    uint64_t m = 0;
+
+    while (cur + 64 <= end) {
+        const __m256i c0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(cur)), nl);
+        const __m256i c1 = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(cur + 32)), nl);
+        uint64_t mask = static_cast<uint32_t>(_mm256_movemask_epi8(c0)) |
+                        (static_cast<uint64_t>(static_cast<uint32_t>(_mm256_movemask_epi8(c1))) << 32);
+        while (mask) {
+            const int bit = __builtin_ctzll(mask);
+            const char* nlPos = cur + bit;
+            const size_t len = static_cast<size_t>(nlPos - lineStart);
+            t++;
+            if (line_matches_spec<HasTime, HasLevel>(lineStart, len, f)) {
+                m++;
+                emit(lineStart, len);
+            }
+            lineStart = nlPos + 1;
+            mask &= mask - 1;
+        }
+        cur += 64;
+    }
+
+    while (cur < end) {
+        const char* hit = static_cast<const char*>(std::memchr(cur, '\n', static_cast<size_t>(end - cur)));
+        if (!hit) break;
+        const size_t len = static_cast<size_t>(hit - lineStart);
+        t++;
+        if (line_matches_spec<HasTime, HasLevel>(lineStart, len, f)) {
+            m++;
+            emit(lineStart, len);
+        }
+        lineStart = hit + 1;
+        cur = lineStart;
+    }
+
+    if (lineStart < end) {
+        const size_t len = static_cast<size_t>(end - lineStart);
+        t++;
+        if (line_matches_spec<HasTime, HasLevel>(lineStart, len, f)) {
+            m++;
+            emit(lineStart, len);
+        }
+    }
+
+    totalOut = t;
+    matchedOut = m;
+}
+
+template <typename EmitFn>
+inline void scan_dispatch(const char* begin, const char* end, const FastFilter& f,
+                          uint64_t& totalOut, uint64_t& matchedOut, EmitFn&& emit) {
+    const bool hasTime = f.hasFrom || f.hasTo;
+    if (hasTime && f.hasLevel) {
+        scan_64<true, true>(begin, end, f, totalOut, matchedOut, std::forward<EmitFn>(emit));
+    } else if (hasTime) {
+        scan_64<true, false>(begin, end, f, totalOut, matchedOut, std::forward<EmitFn>(emit));
+    } else if (f.hasLevel) {
+        scan_64<false, true>(begin, end, f, totalOut, matchedOut, std::forward<EmitFn>(emit));
+    } else {
+        scan_64<false, false>(begin, end, f, totalOut, matchedOut, std::forward<EmitFn>(emit));
+    }
 }
 
 struct ChunkResult {
@@ -319,25 +380,6 @@ struct ChunkResult {
     uint64_t matched = 0;
     RawBuf out;
 };
-
-inline void scan_chunk(const char* begin, const char* end, const FastFilter& f,
-                       uint64_t& total, uint64_t& matched, RawBuf& out) {
-    const char* p = begin;
-    uint64_t t = 0;
-    uint64_t m = 0;
-    while (p < end) {
-        const char* nl = find_nl_avx2_128(p, end);
-        const size_t len = static_cast<size_t>(nl - p);
-        t++;
-        if (line_matches(p, len, f)) {
-            m++;
-            out.append_line(p, len);
-        }
-        p = (nl < end) ? (nl + 1) : end;
-    }
-    total = t;
-    matched = m;
-}
 
 } // namespace
 
@@ -472,19 +514,11 @@ int main(int argc, char* argv[]) {
     if (fileSize > 0) {
         const size_t nThreads = std::min(cfg.threads, std::max<size_t>(1, fileSize / (1024 * 1024)));
         if (nThreads <= 1) {
-            const char* p = mapped;
-            const char* end = mapped + fileSize;
-            while (p < end) {
-                const char* nl = find_nl_avx2_128(p, end);
-                const size_t len = static_cast<size_t>(nl - p);
-                totalLines++;
-                if (line_matches(p, len, f)) {
-                    matchedLines++;
-                    stdoutBuf.write_line(p, len);
-                    if (outFd >= 0) fileBuf.write_line(p, len);
-                }
-                p = (nl < end) ? (nl + 1) : end;
-            }
+            scan_dispatch(mapped, mapped + fileSize, f, totalLines, matchedLines,
+                          [&](const char* line, size_t len) {
+                              stdoutBuf.write_line(line, len);
+                              if (outFd >= 0) fileBuf.write_line(line, len);
+                          });
         } else {
             std::vector<const char*> bounds(nThreads + 1);
             bounds[0] = mapped;
@@ -493,7 +527,7 @@ int main(int argc, char* argv[]) {
                 const char* raw = mapped + (fileSize * t) / nThreads;
                 const char* end = mapped + fileSize;
                 if (raw > bounds[t - 1] && raw < end) {
-                    const char* nl = find_nl_avx2_128(raw, end);
+                    const char* nl = find_nl_avx2(raw, end);
                     bounds[t] = (nl < end) ? (nl + 1) : end;
                 } else {
                     bounds[t] = bounds[t - 1];
@@ -506,13 +540,19 @@ int main(int argc, char* argv[]) {
             for (size_t t = 1; t < nThreads; t++) {
                 workers.emplace_back([&, t]() {
                     results[t].out.reserve(64 * 1024);
-                    scan_chunk(bounds[t], bounds[t + 1], f,
-                               results[t].total, results[t].matched, results[t].out);
+                    scan_dispatch(bounds[t], bounds[t + 1], f,
+                                  results[t].total, results[t].matched,
+                                  [&](const char* line, size_t len) {
+                                      results[t].out.append_line(line, len);
+                                  });
                 });
             }
             results[0].out.reserve(64 * 1024);
-            scan_chunk(bounds[0], bounds[1], f,
-                       results[0].total, results[0].matched, results[0].out);
+            scan_dispatch(bounds[0], bounds[1], f,
+                          results[0].total, results[0].matched,
+                          [&](const char* line, size_t len) {
+                              results[0].out.append_line(line, len);
+                          });
 
             for (auto& w : workers) w.join();
 
@@ -525,7 +565,7 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
-        ::munmap(const_cast<char*>(mapped), fileSize);
+        // Intentionally skip munmap(): kernel reclaims VMA cleanly on process exit
     }
 
     char footer[128];

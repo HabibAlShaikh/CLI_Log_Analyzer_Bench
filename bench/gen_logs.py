@@ -3,7 +3,7 @@ import os
 import random
 import sys
 
-def generate(path: str, num_lines: int, seed: int = 42) -> None:
+def generate_structured(path: str, num_lines: int, seed: int = 42) -> None:
     rng = random.Random(seed)
     levels = ["DEBUG"] * 55 + ["INFO"] * 30 + ["WARN"] * 10 + ["ERROR"] * 5
     messages = {
@@ -42,45 +42,90 @@ def generate(path: str, num_lines: int, seed: int = 42) -> None:
         ],
     }
 
-    # Prebuild day timestamps for ultra-fast generation (86400 seconds)
     ts_table = [
         f"2026-02-07 {s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
         for s in range(86400)
     ]
-
-    # Prebuild formatted templates per (level, msg)
     templates = {
         lvl: [f" - {lvl} - {m}\n" for m in msgs]
         for lvl, msgs in messages.items()
     }
 
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    chunk_size = 50000
     with open(path, "w", buffering=4 * 1024 * 1024) as f:
         buf = []
         for i in range(num_lines):
-            # Monotonically increasing across 00:00:00..23:59:59
             sec = (i * 86400) // num_lines
             lvl = levels[rng.randrange(100)]
             tmpl = templates[lvl]
             buf.append(f"[{ts_table[sec]}]{tmpl[rng.randrange(len(tmpl))]}")
-            if len(buf) >= chunk_size:
+            if len(buf) >= 50000:
                 f.writelines(buf)
                 buf.clear()
         if buf:
             f.writelines(buf)
+    size_mb = os.path.getsize(path) / (1024 * 1024)
+    print(f"Generated {path}: {num_lines:,} lines ({size_mb:.2f} MiB)")
 
+def generate_unstructured(path: str, num_lines: int, seed: int = 1337) -> None:
+    """Variable prefixes & dynamic level positions that break fixed-offset fast paths."""
+    rng = random.Random(seed)
+    levels = ["DEBUG"] * 55 + ["INFO"] * 30 + ["WARN"] * 10 + ["ERROR"] * 5
+    prefixes = [
+        "svc-auth pid=412 ",
+        "gateway-edge[9123]: ",
+        "worker-pool-07 | ",
+        "kernel: ",
+        "systemd-journald: node=arch-dev ",
+        "",
+    ]
+    payloads = [
+        "request completed cleanly status=200 latency=14ms",
+        "connection reset by peer while draining socket buffer",
+        "cache miss key=/api/v2/telemetry/session/948120 fallback=db",
+        "retrying handshake attempt=2 timeout=1500ms",
+        "parsed frame header crc=ok bytes=1024",
+        "flushed batch segment to disk duration=3.2ms rows=4096",
+    ]
+    formats = [
+        "{p}[{ts}] level={l} msg=\"{m}\"\n",
+        "{p}[{ts}] | {l} | {m}\n",
+        "{p}{m} ts=[{ts}] sev={l}\n",
+        "host=node1 {p}[{ts}] :: {m} ({l})\n",
+    ]
+    ts_table = [
+        f"2026-02-07 {s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+        for s in range(86400)
+    ]
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", buffering=4 * 1024 * 1024) as f:
+        buf = []
+        for i in range(num_lines):
+            sec = (i * 86400) // num_lines
+            lvl = levels[rng.randrange(100)]
+            p = prefixes[rng.randrange(len(prefixes))]
+            m = payloads[rng.randrange(len(payloads))]
+            fmt = formats[rng.randrange(len(formats))]
+            buf.append(fmt.format(p=p, ts=ts_table[sec], l=lvl, m=m))
+            if len(buf) >= 50000:
+                f.writelines(buf)
+                buf.clear()
+        if buf:
+            f.writelines(buf)
     size_mb = os.path.getsize(path) / (1024 * 1024)
     print(f"Generated {path}: {num_lines:,} lines ({size_mb:.2f} MiB)")
 
 if __name__ == "__main__":
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "/tmp/log_bench"
-    targets = sys.argv[2:] if len(sys.argv) > 2 else ["small", "1m", "10m"]
+    targets = sys.argv[2:] if len(sys.argv) > 2 else ["small", "unstructured_small", "1m", "10m", "unstructured_1m"]
     specs = {
-        "small": ("logs_small.log", 50_000),
-        "1m": ("logs_1m.log", 1_000_000),
-        "10m": ("logs_10m.log", 10_000_000),
+        "small": ("logs_small.log", 50_000, generate_structured),
+        "unstructured_small": ("logs_unstructured_small.log", 50_000, generate_unstructured),
+        "1m": ("logs_1m.log", 1_000_000, generate_structured),
+        "10m": ("logs_10m.log", 10_000_000, generate_structured),
+        "unstructured_1m": ("logs_unstructured_1m.log", 1_000_000, generate_unstructured),
     }
     for t in targets:
-        fname, count = specs[t]
-        generate(os.path.join(out_dir, fname), count, seed=42)
+        fname, count, fn = specs[t]
+        fn(os.path.join(out_dir, fname), count)
