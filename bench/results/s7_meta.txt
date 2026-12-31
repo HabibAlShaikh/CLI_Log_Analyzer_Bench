@@ -1,7 +1,7 @@
-Timestamp: 2026-12-31T13:19:57+03:00
+Timestamp: 2026-12-31T13:40:38+03:00
 Kernel: Linux 7.3.8-arch1-1 x86_64 GNU/Linux
 CPU: AMD Ryzen 5 5600X 6-Core Processor (12 threads)
-Governor: powersave | Load: 1.04 0.88 0.85 2/1402 716833 | Procs: 313
+Governor: performance | Load: 0.78 0.76 0.87 1/443 744288 | Procs: 267
 g++: g++ (GCC) 16.2.1 20260810
 clang++: clang version 23.1.7
 rustc: rustc 1.97.1 (8bab26f4f 2026-07-14)
@@ -16,7 +16,7 @@ Binary Sizes:
   blood-extreme   unstripped:   504920 B ( 493.1 KiB)  stripped:   504920 B ( 493.1 KiB)
 
 1-Line Edit Incremental Checks (5 timed runs after 1 warmup):
-  cpp-extreme (clang++ -fsyntax-only)   1403.3 ms (min 1380.1, max 1428.5)
-  rust-extreme (cargo check)             99.2 ms (min   93.7, max  110.0)
-  blood-extreme (blood check)            14.4 ms (min   14.0, max   15.4)
-  blood-extreme (blood test MemFs)      114.6 ms (min  109.4, max  117.5)
+  cpp-extreme (clang++ -fsyntax-only)   1338.6 ms (min 1334.2, max 1344.3)
+  rust-extreme (cargo check)             39.3 ms (min   39.1, max   39.6)
+  blood-extreme (blood check)            12.3 ms (min   11.9, max   12.5)
+  blood-extreme (blood test MemFs)      111.4 ms (min  104.4, max  114.3)
