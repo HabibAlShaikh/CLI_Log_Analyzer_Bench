@@ -1,0 +1,9 @@
+# Build outputs
+original-cpp/orig-O0
+original-cpp/orig-O3
+cpp-extreme/build/
+rust-extreme/target/
+blood-extreme/target/
+blood-extreme/.blood/
+bench/results/*.tmp
+*.log
