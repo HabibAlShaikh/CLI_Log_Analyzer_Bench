@@ -7,3 +7,4 @@ blood-extreme/target/
 blood-extreme/.blood/
 bench/results/*.tmp
 *.log
+blood-extreme/blood-extreme-bin
