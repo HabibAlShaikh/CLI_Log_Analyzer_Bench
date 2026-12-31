@@ -36,6 +36,8 @@ fn flush_buf(mut buf: std.bytes.Bytes, out_fd: Option<std.os.Fd>) needs { std.sy
     buf.clear()
 }
 
+@inline(always)
+@overflow(wrap)
 fn cmp_bytes_eq_exact(a: [u8], b: [u8]) -> bool {
     if a.len != b.len {
         return false
@@ -51,6 +53,8 @@ fn cmp_bytes_eq_exact(a: [u8], b: [u8]) -> bool {
     true
 }
 
+@inline(always)
+@overflow(wrap)
 fn line_matches(
     line: [u8],
     from_b: [u8],
@@ -108,6 +112,7 @@ fn line_matches(
     pos < line_len
 }
 
+@overflow(wrap)
 pub fn scan_chunk(
     data: [u8],
     chunk_start: u64,
@@ -139,6 +144,7 @@ pub fn scan_chunk(
     ChunkResult { total, matched, out: move out }
 }
 
+@overflow(wrap)
 fn scan_stream_1t(
     data: [u8],
     from_b: [u8],

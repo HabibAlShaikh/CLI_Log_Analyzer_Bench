@@ -1,0 +1,31 @@
+
+--- 1M lines scan (~1.25% match -> /dev/null) (92.51 MB / 88.22 MiB) ---
+  Name                        Wall (ms)  CPU (ms)  Sys (ms)  RSS (MiB)    GB/s
+  orig-cpp (-O0)          261.70 ± 3.55     260.9      12.3        5.5    0.35
+  orig-cpp (-O3)           60.38 ± 2.94      60.1      12.7        5.5    1.53
+  cpp-extreme (1T)         21.73 ± 1.57      21.6       7.9       92.2    4.26
+  rust-extreme (1T)        22.52 ± 1.33      22.3       6.7       90.6    4.11
+  blood-extreme (1T)       25.37 ± 1.29      25.3       7.2       90.8    3.65
+  cpp-extreme (12T)         8.67 ± 0.48      32.9      10.7       93.4   10.67
+  rust-extreme (12T)        7.80 ± 0.57      33.2       9.7       91.8   11.86
+  blood-extreme (12T)       8.71 ± 0.55      39.8       9.5       91.2   10.61
+
+--- 10M lines scan (~1.25% match -> /dev/null) (924.87 MB / 882.03 MiB) ---
+  Name                        Wall (ms)  CPU (ms)  Sys (ms)  RSS (MiB)    GB/s
+  cpp-extreme (1T)        177.72 ± 2.97     177.0      52.0      886.0    5.20
+  rust-extreme (1T)       191.71 ± 4.33     190.8      52.9      884.5    4.82
+  blood-extreme (1T)      228.45 ± 4.06     227.6      52.3      884.7    4.05
+  cpp-extreme (12T)        60.38 ± 1.90     308.1      76.1      896.8   15.32
+  rust-extreme (12T)       57.62 ± 2.07     304.9      76.5      895.1   16.05
+  blood-extreme (12T)      66.39 ± 3.04     340.1      69.7      900.8   13.93
+
+--- 1M lines output-heavy (~10% match + --out) (92.51 MB / 88.22 MiB) ---
+  Name                        Wall (ms)  CPU (ms)  Sys (ms)  RSS (MiB)    GB/s
+  orig-cpp (-O0)          349.64 ± 4.07     348.4      66.5        5.5    0.26
+  orig-cpp (-O3)          163.73 ± 3.51     163.1      67.7        5.5    0.57
+  cpp-extreme (1T)         32.80 ± 1.43      32.6      12.0       92.7    2.82
+  rust-extreme (1T)        28.36 ± 1.49      28.2      10.4       91.3    3.26
+  blood-extreme (1T)       33.81 ± 1.15      33.7       9.5       90.9    2.74
+  cpp-extreme (12T)        13.36 ± 0.52      58.4      17.8      101.2    6.92
+  rust-extreme (12T)       12.56 ± 0.73      50.7      18.4       99.5    7.37
+  blood-extreme (12T)      13.88 ± 0.99      63.0      18.4       99.5    6.67

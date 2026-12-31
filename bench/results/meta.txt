@@ -1,0 +1,64 @@
+=== Tool Versions & Hardware ===
+CPU(s):                                  12
+Model name:                              AMD Ryzen 5 5600X 6-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      6
+NUMA node0 CPU(s):                       0-11
+OS: Linux 7.3.8-arch1-1 x86_64 GNU/Linux
+g++: g++ (GCC) 16.2.1 20260810
+clang++: clang version 23.1.7
+rustc: rustc 1.97.1 (8bab26f4f 2026-07-14)
+blood: blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)
+hyperfine: hyperfine 2.0.0
+
+=== Binary Sizes (unstripped vs stripped copy) ===
+  orig-O0           unstripped:    47088 B (  46.0 KiB)  stripped:    35464 B (  34.6 KiB)
+  orig-O3           unstripped:    32968 B (  32.2 KiB)  stripped:    27408 B (  26.8 KiB)
+  cpp-extreme       unstripped:    41024 B (  40.1 KiB)  stripped:    35392 B (  34.6 KiB)
+  rust-extreme      unstripped:   455848 B ( 445.2 KiB)  stripped:   368552 B ( 359.9 KiB)
+  blood-extreme     unstripped:   498008 B ( 486.3 KiB)  stripped:   498008 B ( 486.3 KiB)
+
+=== Clean Release Build Times (single-command rebuild, 3 runs) ===
+Benchmark 1: cpp-extreme (clang++ -O3 -flto=thin) (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    1.758 s   ±   0.013 s      1.746 s   …   1.771 s
+  Memory       317.0 MiB ±     0.0 MiB    316.9 MiB …   317.0 MiB
+ 
+Benchmark 2: rust-extreme (cargo --release fat LTO) (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    2.958 s   ±   0.018 s      2.940 s   …   2.977 s            +68.3%  (1.7x slower)
+  Memory       250.5 MiB ±     0.6 MiB    250.0 MiB …   251.2 MiB          -21.0%
+ 
+Benchmark 3: blood-extreme (BLOOD_OBJ_CACHE=0 --opt 3 --lto thin) (3 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    0.814 s   ±   0.965 s      0.253 s   …   1.927 s            -53.7%  (2.2x faster)
+  Memory       184.8 MiB ±    43.3 MiB    159.3 MiB …   234.8 MiB          -41.7%  (1.7x less)
+ 
+
+=== Cached / Incremental Check Times (no-edit warm check, 10 runs) ===
+Benchmark 1: cpp-extreme (clang++ -fsyntax-only) (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    1.369 s   ±   0.011 s      1.357 s   …   1.394 s
+  Memory       300.3 MiB ±     0.3 MiB    299.8 MiB …   300.7 MiB
+ 
+Benchmark 2: rust-extreme (cargo check) (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    0.015 s   ±   0.001 s      0.014 s   …   0.016 s            -98.9%  (90.4x faster)
+  Memory        24.8 MiB ±     0.1 MiB     24.6 MiB …    24.9 MiB          -91.8%  (12.1x less)
+ 
+Benchmark 3: blood-extreme (blood check) (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    0.005 s   ±   0.000 s      0.004 s   …   0.005 s            -99.7%  (290.0x faster)
+  Memory        25.2 MiB ±     0.2 MiB     24.9 MiB …    25.6 MiB          -91.6%  (11.9x less)
+ 
+Benchmark 4: blood-extreme (blood test MemFs) (10 runs)
+                mean     ±       σ          min     …     max
+  Wall Time    0.107 s   ±   0.002 s      0.104 s   …   0.112 s            -92.2%  (12.8x faster)
+  Memory       151.6 MiB ±     0.1 MiB    151.4 MiB …   151.7 MiB          -49.5%  (2.0x less)
+ 
+
+=== 1-Line Edit Incremental Check Times (append & revert comment) ===
+  cpp-extreme (clang++ -fsyntax-only)  mean:  1364.3 ms  (min 1355.0 ms, max 1385.9 ms)
+  rust-extreme (cargo check)          mean:    39.2 ms  (min   38.7 ms, max   39.7 ms)
+  blood-extreme (blood check)         mean:    12.3 ms  (min   11.6 ms, max   13.3 ms)
+  blood-extreme (blood test MemFs)    mean:   111.9 ms  (min  107.7 ms, max  115.8 ms)

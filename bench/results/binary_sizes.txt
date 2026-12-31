@@ -1,0 +1,5 @@
+-rwxr-xr-x 1 habib habib 487K Dec 31 13:03 /home/habib/Files/projects/CLI_Log_Analyzer_Bench/blood-extreme/blood-extreme-bin
+-rwxr-xr-x 1 habib habib  41K Dec 31 13:02 /home/habib/Files/projects/CLI_Log_Analyzer_Bench/cpp-extreme/build/loganalyze-cpp
+-rwxr-xr-x 1 habib habib  46K Dec 31 12:55 /home/habib/Files/projects/CLI_Log_Analyzer_Bench/original-cpp/orig-O0
+-rwxr-xr-x 1 habib habib  33K Dec 31 12:55 /home/habib/Files/projects/CLI_Log_Analyzer_Bench/original-cpp/orig-O3
+-rwxr-xr-x 2 habib habib 446K Dec 31 12:57 /home/habib/Files/projects/CLI_Log_Analyzer_Bench/rust-extreme/target/release/loganalyze-rust
