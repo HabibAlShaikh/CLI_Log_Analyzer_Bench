@@ -33,8 +33,8 @@ else
     "rust-1T:$REPO_ROOT/rust-extreme/target/release/loganalyze-rust --threads 1"
     "rust-12T:$REPO_ROOT/rust-extreme/target/release/loganalyze-rust --threads 12"
   )
-  if [[ -x "$REPO_ROOT/blood-extreme/target/release/blood-extreme" ]]; then
-    CANDIDATES+=("blood-1T:$REPO_ROOT/blood-extreme/target/release/blood-extreme")
+  if [[ -x "$REPO_ROOT/blood-extreme/blood-extreme-bin" ]]; then
+    CANDIDATES+=("blood-1T:$REPO_ROOT/blood-extreme/blood-extreme-bin --threads 1" "blood-12T:$REPO_ROOT/blood-extreme/blood-extreme-bin --threads 12")
   fi
 fi
 
